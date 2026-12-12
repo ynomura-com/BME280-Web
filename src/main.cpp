@@ -3,6 +3,7 @@
 //
 // ESP32 + BME280/BMP280 環境モニター Webサーバー(履歴グラフ + CSV出力つき)
 // 対応ボード: MH-ET LIVE (ESP32 MiniKit) / M5Stack ATOM Lite
+// ネットワーク: 親機(ルーター)に接続 / 本機が親機(アクセスポイント)になる / 自動切り替え
 // 設定は include/config.h と include/secrets.h を参照してください。
 // 履歴はRAMに保存されます(リセット・電源断で消えます)。
 
@@ -12,15 +13,17 @@
 #include <ESPmDNS.h>
 #include <Wire.h>
 #include <time.h>
+#include <sys/time.h>
 #include <Adafruit_BME280.h>
 #include <Adafruit_BMP280.h>
 
-#include "config.h"
+// secrets.h を先に読み込む(AP_SSID / AP_PASS が未定義なら config.h の初期値を使う)
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
 #error "include/secrets.h not found. Copy include/secrets.h.example to include/secrets.h and set your Wi-Fi."
 #endif
+#include "config.h"
 
 WebServer server(80);
 Adafruit_BME280 bme;
@@ -35,6 +38,7 @@ float pressure    = NAN;   // hPa
 unsigned long lastRead   = 0;
 unsigned long lastRecord = 0;
 bool recordedOnce = false;
+bool apMode = false;   // true: 本機が親機(アクセスポイント)として動作中
 
 // ----- 履歴(リングバッファ) -----
 struct Sample {
@@ -119,6 +123,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
 <script>
 let H = null;
+let sendingTime = false;
 const COLORS = {t:'#f87171', h:'#60a5fa', p:'#34d399'};
 
 async function update(){
@@ -129,7 +134,17 @@ async function update(){
     document.getElementById('t').textContent = d.temperature.toFixed(1);
     document.getElementById('h').textContent = d.humidity === null ? 'N/A' : d.humidity.toFixed(1);
     document.getElementById('p').textContent = d.pressure.toFixed(1);
-    document.getElementById('status').textContent = '最終更新: ' + new Date().toLocaleTimeString();
+    document.getElementById('status').textContent =
+      '最終更新: ' + new Date().toLocaleTimeString() + (d.mode === 'AP' ? ' / 親機モード' : '');
+    // 本機の時刻が未設定(インターネットなし)のとき、このブラウザーの時刻を送って設定する
+    if (!d.synced && !sendingTime){
+      sendingTime = true;
+      try{
+        await fetch('/settime?t=' + Math.floor(Date.now() / 1000));
+        await loadHistory();
+      }catch(e){}
+      sendingTime = false;
+    }
   }catch(e){
     document.getElementById('status').textContent = '取得エラー';
   }
@@ -233,9 +248,41 @@ void handleApi() {
   json += "\",\"temperature\":" + String(isnan(temperature) ? 0.0f : temperature, 2);
   json += ",\"humidity\":" + (isnan(humidity) ? String("null") : String(humidity, 2));
   json += ",\"pressure\":" + String(isnan(pressure) ? 0.0f : pressure, 2);
-  json += "}";
+  json += ",\"synced\":";
+  json += (time(nullptr) >= 1700000000) ? "true" : "false";
+  json += ",\"mode\":\"";
+  json += apMode ? "AP" : "STA";
+  json += "\"}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
+}
+
+// ブラウザーから時刻を受け取って設定する(時刻が未設定のときだけ有効)
+void handleSetTime() {
+  if (!server.hasArg("t")) {
+    server.send(400, "text/plain", "missing t");
+    return;
+  }
+  uint32_t t = (uint32_t)strtoul(server.arg("t").c_str(), nullptr, 10);
+  if (t < 1700000000UL) {
+    server.send(400, "text/plain", "invalid t");
+    return;
+  }
+  if (time(nullptr) >= 1700000000) {   // NTP等で設定済みなら何もしない
+    server.send(200, "text/plain", "already set");
+    return;
+  }
+  struct timeval tv;
+  tv.tv_sec  = (time_t)t;
+  tv.tv_usec = 0;
+  settimeofday(&tv, nullptr);
+  // 時刻未設定のまま記録した履歴に、記録間隔から逆算した時刻を付ける(おおよその値)
+  for (uint32_t k = 0; k < histCount; k++) {
+    Sample& s = history[(histHead + HISTORY_SIZE - histCount + k) % HISTORY_SIZE];
+    if (s.ts == 0) s.ts = t - (uint32_t)((histCount - 1 - k) * RECORD_INTERVAL_SEC);
+  }
+  Serial.println("ブラウザーの時刻で設定しました");
+  server.send(200, "text/plain", "ok");
 }
 
 // kind: 0=ts, 1=温度, 2=湿度, 3=気圧
@@ -348,6 +395,49 @@ void readSensor() {
   }
 }
 
+// ----- ネットワーク -----
+void startAccessPoint() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_AP);
+  const bool useKey = strlen(AP_PASS) >= 8;   // 8文字未満ならパスワードなし(オープン)
+  bool ok = WiFi.softAP(AP_SSID, useKey ? AP_PASS : nullptr, AP_CHANNEL);
+  apMode = ok;
+  Serial.println(ok ? "親機(アクセスポイント)モードで起動しました" : "アクセスポイントの起動に失敗しました");
+  Serial.printf("  SSID: %s\n", AP_SSID);
+  Serial.printf("  パスワード: %s\n", useKey ? AP_PASS : "(なし)");
+  Serial.printf("  チャネル: %d\n", AP_CHANNEL);
+  Serial.print("  URL: http://");
+  Serial.println(WiFi.softAPIP());
+}
+
+void setupNetwork() {
+#if NET_MODE == NET_MODE_AP
+  startAccessPoint();
+#else
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("Wi-Fi接続中");
+  unsigned long t0 = millis();
+  (void)t0;
+  while (WiFi.status() != WL_CONNECTED) {
+#if NET_MODE == NET_MODE_AUTO
+    if (millis() - t0 >= STA_CONNECT_TIMEOUT_MS) break;   // 時間内に接続できなければ親機モードへ
+#endif
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    apMode = false;
+    Serial.print("IPアドレス: http://");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("Wi-Fiに接続できませんでした");
+    startAccessPoint();
+  }
+#endif
+}
+
 void setup() {
   Serial.begin(115200);
   delay(500);
@@ -359,24 +449,19 @@ void setup() {
     readSensor();
   }
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("Wi-Fi接続中");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println();
-  Serial.print("IPアドレス: http://");
-  Serial.println(WiFi.localIP());
+  setupNetwork();
 
-  // NTPで時刻同期(最大10秒待つ。失敗しても動作は継続)
+  // 時刻設定(日本時間)。親機(ルーター)接続時はNTPで同期、親機モードではブラウザーから設定
   configTime(GMT_OFFSET_SEC, 0, "ntp.nict.jp", "pool.ntp.org");
-  for (int i = 0; i < 20 && time(nullptr) < 1700000000; i++) delay(500);
-  if (time(nullptr) >= 1700000000) {
-    Serial.println("時刻同期OK");
+  if (!apMode) {
+    for (int i = 0; i < 20 && time(nullptr) < 1700000000; i++) delay(500);
+    if (time(nullptr) >= 1700000000) {
+      Serial.println("時刻同期OK");
+    } else {
+      Serial.println("時刻同期に失敗(ブラウザーの時刻で設定されます)");
+    }
   } else {
-    Serial.println("時刻同期に失敗(履歴は経過時間で記録されます)");
+    Serial.println("親機モード: 最初にページを開いたブラウザーの時刻で設定されます");
   }
 
   if (MDNS.begin(MDNS_HOST_NAME)) {
@@ -385,6 +470,7 @@ void setup() {
 
   server.on("/", handleRoot);
   server.on("/api", handleApi);
+  server.on("/settime", handleSetTime);
   server.on("/history", handleHistory);
   server.on("/history.csv", handleCsv);
   server.begin();
