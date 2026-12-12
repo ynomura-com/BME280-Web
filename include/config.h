@@ -23,7 +23,32 @@
   #endif
 #endif
 
-// ===== ネットワーク =====
+// ===== ネットワーク動作モード =====
+//  NET_MODE_STA  : Wi-Fi親機(ルーター)に接続する(接続できるまで待つ)
+//  NET_MODE_AP   : 本機がWi-Fi親機(アクセスポイント)になる。ルーターのない場所向け
+//  NET_MODE_AUTO : まず親機への接続を試み、時間内に接続できなければ親機モードで起動(初期値)
+// platformio.ini の build_flags で -DNET_MODE=NET_MODE_AP のように上書きできます
+#define NET_MODE_STA  0
+#define NET_MODE_AP   1
+#define NET_MODE_AUTO 2
+#ifndef NET_MODE
+#define NET_MODE NET_MODE_AUTO
+#endif
+
+// 親機への接続を待つ時間(NET_MODE_AUTO のとき)
+constexpr unsigned long STA_CONNECT_TIMEOUT_MS = 15000;
+
+// 親機モード(アクセスポイント)の設定
+// secrets.h で AP_SSID / AP_PASS を定義すると、そちらが優先されます
+// パスワードは8文字以上。8文字未満にするとパスワードなし(オープン)になります
+#ifndef AP_SSID
+#define AP_SSID "BME280-Monitor"
+#endif
+#ifndef AP_PASS
+#define AP_PASS "bme280web"
+#endif
+
+// ===== そのほか =====
 constexpr const char* MDNS_HOST_NAME = "esp32-env";   // http://esp32-env.local/
 constexpr long GMT_OFFSET_SEC = 9 * 3600;             // 日本時間
 
