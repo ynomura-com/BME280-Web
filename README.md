@@ -111,6 +111,7 @@ pio run -e atom-lite-ap -t upload
 - スマホがモバイル回線に自動で切り替わってしまう場合は、Wi-Fi の設定で「自動切り替え」や「モバイルデータ通信の併用」をオフにしてください。
 - 同時に接続できる端末は最大4台です。
 - `esp32-env.local` は親機モードでは使えない端末があります。`192.168.4.1` で直接アクセスしてください。
+- Wi-Fi チャネルは初期値で `1`、本機の IP アドレスは `192.168.4.1` 固定です。周囲の Wi-Fi と干渉して通信が不安定な場合は、`include/config.h` の `AP_CHANNEL` を `6` や `11` に変更してください。
 - SSID とパスワードは `include/secrets.h` の `AP_SSID` / `AP_PASS` で変更できます。パスワードは8文字以上にしてください(8文字未満にするとパスワードなしで起動します)。
 
 ## 設定
@@ -121,6 +122,7 @@ pio run -e atom-lite-ap -t upload
 |------|------|--------|
 | `NET_MODE` | `NET_MODE_STA`(ルーター接続のみ) / `NET_MODE_AP`(親機のみ) / `NET_MODE_AUTO`(自動切り替え) | `NET_MODE_AUTO` |
 | `STA_CONNECT_TIMEOUT_MS` | 自動切り替え時にルーターへの接続を待つ時間 | `15000`(15秒) |
+| `AP_CHANNEL` | 親機モードの Wi-Fi チャネル(1〜13) | `1` |
 | `MDNS_HOST_NAME` | mDNS のホスト名 | `esp32-env` |
 | `GMT_OFFSET_SEC` | 時差(秒) | `9 * 3600`(日本時間) |
 | `RECORD_INTERVAL_SEC` | 履歴の記録間隔(秒) | `60` |
