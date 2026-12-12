@@ -48,6 +48,12 @@ constexpr unsigned long STA_CONNECT_TIMEOUT_MS = 15000;
 #define AP_PASS "bme280web"
 #endif
 
+// 親機モードのWi-Fiチャネル(1〜13)。周囲の電波と干渉しにくい 1 / 6 / 11 がおすすめ
+#ifndef AP_CHANNEL
+#define AP_CHANNEL 1
+#endif
+static_assert(AP_CHANNEL >= 1 && AP_CHANNEL <= 13, "AP_CHANNEL must be between 1 and 13");
+
 // ===== そのほか =====
 constexpr const char* MDNS_HOST_NAME = "esp32-env";   // http://esp32-env.local/
 constexpr long GMT_OFFSET_SEC = 9 * 3600;             // 日本時間
